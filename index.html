@@ -288,7 +288,7 @@ svg { display: block; }
     <button class="primary" onclick="confirmAdd()">Ajouter</button>
     <div class="secondary-row">
       <button id="pinBtn" onclick="togglePinCurrent()">Épingler</button>
-      <button onclick="addCurrentAsFixed()">Repas fixe</button>
+      <button onclick="addCurrentAsFixed()">Tous les jours</button>
     </div>
   </div>
 </div>
@@ -327,14 +327,14 @@ svg { display: block; }
       <button class="close" onclick="closeSheet('settingsSheet')" aria-label="Fermer"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
     <div class="set-title" style="margin-top:0">Objectifs quotidiens</div>
-    <div class="set-row"><label for="s_cal">Calories</label><input class="inp num" type="number" inputmode="numeric" id="s_cal"></div>
+    <div class="set-row"><label for="s_cal">Calories<div class="help" style="margin:2px 0 0">Calculées : P × 4 + G × 4 + L × 9</div></label><input class="inp num" type="number" id="s_cal" readonly tabindex="-1" style="background:none;font-weight:600"></div>
     <div class="set-row"><label for="s_prot">Protéines (g)</label><input class="inp num" type="number" inputmode="numeric" id="s_prot"></div>
     <div class="set-row"><label for="s_gluc">Glucides (g)</label><input class="inp num" type="number" inputmode="numeric" id="s_gluc"></div>
     <div class="set-row"><label for="s_lip">Lipides (g)</label><input class="inp num" type="number" inputmode="numeric" id="s_lip"></div>
     <div class="set-row"><label for="s_sucres">Sucres max (g)</label><input class="inp num" type="number" inputmode="numeric" id="s_sucres"></div>
     <button class="primary" style="margin-top:14px" onclick="saveSettings()">Enregistrer les objectifs</button>
 
-    <div class="set-title">Repas fixes <button onclick="openAddFixedModal()">Ajouter</button></div>
+    <div class="set-title">Ajoutés tous les jours <button onclick="openAddFixedModal()">Ajouter</button></div>
     <div id="fixedSavedList"></div>
 
     <div class="set-title">Sauvegarde</div>
@@ -343,19 +343,6 @@ svg { display: block; }
     <button class="ghost" onclick="document.getElementById('restoreInput').click()">Restaurer une sauvegarde</button>
     <input type="file" id="restoreInput" accept=".json,application/json" style="display:none">
     <div class="help">La sauvegarde crée un fichier avec tout ton historique. Choisis Google Drive ou Fichiers dans le menu de partage.</div>
-  </div>
-</div>
-
-<!-- FIXED MEALS OF THE DAY -->
-<div class="sheet-bg" id="fixedSheet">
-  <div class="sheet">
-    <div class="grab"></div>
-    <div class="sheet-head">
-      <div><h3>Repas fixes du jour</h3><div class="sub">Décoche ou ajuste avant d'ajouter</div></div>
-    </div>
-    <div id="fixedItemsList"></div>
-    <button class="primary" style="margin-top:16px" onclick="applyFixedMeals()">Ajouter au journal</button>
-    <button class="ghost" onclick="skipFixedMeals()">Pas aujourd'hui</button>
   </div>
 </div>
 
@@ -422,7 +409,7 @@ function ask(title, text, okLabel) {
 function openSheet(id) { $(id).classList.add('open'); }
 function closeSheet(id) { $(id).classList.remove('open'); }
 document.querySelectorAll('.sheet-bg').forEach(bg => bg.addEventListener('click', e => {
-  if (e.target === bg && bg.id !== 'fixedSheet') { bg.classList.remove('open'); if (bg.id === 'foodSheet') pendingFood = null; }
+  if (e.target === bg) { bg.classList.remove('open'); if (bg.id === 'foodSheet') pendingFood = null; }
 }));
 
 // ─── DATES (heure locale) ────────────────────────────────────────────────
@@ -538,7 +525,7 @@ function renderMeals(journal) {
       items.forEach(e => {
         html += `<div class="item">
           <div class="item-main">
-            <div class="item-name">${esc(clean(e.name))}${e.fixed ? '<span class="tag">fixe</span>' : ''}</div>
+            <div class="item-name">${esc(clean(e.name))}${e.fixed ? '<span class="tag">quotidien</span>' : ''}</div>
             <div class="item-sub num">${r1(e.qty)} ${e.unit === 'u' ? 'u' : 'g'} · P ${r1(e.prot)} · G ${r1(e.gluc)} · L ${r1(e.lip)}</div>
           </div>
           <div class="item-kcal">${fmt(e.cal || 0)}</div>
@@ -753,43 +740,58 @@ function confirmManual() {
   toast(name + ' ajouté · ' + MEALS[manualMeal]);
 }
 
-// ─── REPAS FIXES ─────────────────────────────────────────────────────────
-function checkAndShowFixedMeals() {
-  if (localStorage.getItem('fixedShown_' + getDateKey(0))) return;
-  if (!loadFixedMeals().length) return;
-  showFixedMealsModal();
+// ─── TOUS LES JOURS (repas récurrents) ───────────────────────────────────
+// Chaque aliment récurrent a un identifiant (fid). Chaque jour, on note dans
+// 'fixedShown_<date>' la liste des fid déjà ajoutés, pour ne jamais doublonner.
+function ensureFixedIds() {
+  const l = loadFixedMeals(); let changed = false;
+  l.forEach((f, i) => { if (!f.fid) { f.fid = 'f' + Date.now().toString(36) + i; changed = true; } });
+  if (changed) saveFixedMeals(l);
+  return l;
 }
-function showFixedMealsModal() {
-  $('fixedItemsList').innerHTML = loadFixedMeals().map((f, i) => {
-    const fac = f.per === 1 ? f.defaultQty : f.defaultQty / 100;
-    return `<div class="fixed-row">
-      <input type="checkbox" id="fixedCheck_${i}" checked>
-      <label for="fixedCheck_${i}" class="row-main"><div class="row-name">${esc(clean(f.name))}</div>
-      <div class="row-sub">${MEALS[f.meal]} · ${fmt((f.cal || 0) * fac)} kcal · P ${r1((f.prot || 0) * fac)}</div></label>
-      <input class="inp num" type="number" inputmode="decimal" id="fixedQty_${i}" value="${f.defaultQty}" min="1">
-      <span class="row-sub">${f.per === 1 ? 'u' : 'g'}</span>
-    </div>`;
-  }).join('');
-  openSheet('fixedSheet');
+function appliedToday() {
+  const k = 'fixedShown_' + getDateKey(0), v = localStorage.getItem(k);
+  if (v === '1') return 'all';            // ancien format : la journée a déjà été traitée
+  try { return v ? JSON.parse(v) : []; } catch (e) { return []; }
 }
-function applyFixedMeals() {
+function fixedEntry(f, i) {
+  const qty = f.defaultQty, fac = f.per === 1 ? qty : qty / 100;
+  return { id: Date.now() + i, name: clean(f.name), qty, unit: f.per === 1 ? 'u' : 'g', meal: f.meal, fixed: true, fid: f.fid,
+    cal: Math.round((f.cal || 0) * fac), prot: r1((f.prot || 0) * fac), gluc: r1((f.gluc || 0) * fac), lip: r1((f.lip || 0) * fac),
+    sucres: r1((f.sucres || 0) * fac), fibres: r1((f.fibres || 0) * fac), sel: r1((f.sel || 0) * fac) };
+}
+function applyDailyFixed() {
+  const l = ensureFixedIds();
+  if (!l.length) return;
+  let done = appliedToday();
+  if (done === 'all') return;
+  const todo = l.filter(f => !done.includes(f.fid));
+  if (!todo.length) return;
   const j = loadJournal(0);
-  loadFixedMeals().forEach((f, i) => {
-    if (!$('fixedCheck_' + i)?.checked) return;
-    const qty = parseFloat($('fixedQty_' + i)?.value) || f.defaultQty;
-    const fac = f.per === 1 ? qty : qty / 100;
-    j.push({ id: Date.now() + i, name: clean(f.name), qty, unit: f.per === 1 ? 'u' : 'g', meal: f.meal, fixed: true,
-      cal: Math.round((f.cal || 0) * fac), prot: r1((f.prot || 0) * fac), gluc: r1((f.gluc || 0) * fac), lip: r1((f.lip || 0) * fac),
-      sucres: r1((f.sucres || 0) * fac), fibres: r1((f.fibres || 0) * fac), sel: r1((f.sel || 0) * fac) });
-  });
+  todo.forEach((f, i) => j.push(fixedEntry(f, i)));
   saveJournal(j, 0);
-  localStorage.setItem('fixedShown_' + getDateKey(0), '1');
-  closeSheet('fixedSheet');
+  localStorage.setItem('fixedShown_' + getDateKey(0), JSON.stringify([...done, ...todo.map(f => f.fid)]));
   render();
+  toast(todo.length === 1 ? clean(todo[0].name) + ' ajouté automatiquement' : todo.length + ' aliments quotidiens ajoutés');
 }
-function skipFixedMeals() {
-  localStorage.setItem('fixedShown_' + getDateKey(0), '1');
-  closeSheet('fixedSheet');
+function addCurrentAsFixed() {
+  if (!pendingFood) return;
+  const qty = parseFloat($('qtyInput').value) || 100;
+  const p = pendingFood;
+  const l = ensureFixedIds();
+  const f = { name: clean(p.name), brand: p.brand || '', cal: p.cal || 0, prot: p.prot || 0, gluc: p.gluc || 0, lip: p.lip || 0,
+    sucres: p.sucres || 0, fibres: p.fibres || 0, sel: p.sel || 0, per: p.per, defaultQty: qty, meal: selectedMeal,
+    fid: 'f' + Date.now().toString(36) };
+  l.push(f); saveFixedMeals(l);
+  // À partir d'aujourd'hui : on l'ajoute aussi au journal du jour
+  const done = appliedToday();
+  const j = loadJournal(0); j.push(fixedEntry(f, 0)); saveJournal(j, 0);
+  if (done !== 'all') localStorage.setItem('fixedShown_' + getDateKey(0), JSON.stringify([...done, f.fid]));
+  trackFoodUsage(getFoodKey(p), { ...f, lastQty: qty });
+  const meal = MEALS[selectedMeal];
+  closeModal(); mealChosen = false; currentDateOffset = 0;
+  renderFavs(); switchPage('Journal'); render();
+  toast(`${f.name} ajouté chaque jour · ${meal}`);
 }
 function renderFixedSavedList() {
   const l = loadFixedMeals();
@@ -797,26 +799,38 @@ function renderFixedSavedList() {
     <div class="fixed-row">
       <div class="row-main"><div class="row-name">${esc(clean(f.name))}</div>
       <div class="row-sub">${MEALS[f.meal]} · ${r1(f.defaultQty)} ${f.per === 1 ? 'u' : 'g'} · ${fmt((f.cal || 0) * (f.per === 1 ? f.defaultQty : f.defaultQty / 100))} kcal</div></div>
-      <button class="del" onclick="deleteFixed(${i})" aria-label="Supprimer"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
-    </div>`).join('') : '<div class="help" style="margin:4px 0 0">Aucun. Ouvre un aliment et touche « Repas fixe » pour qu\'il te soit proposé chaque matin.</div>';
+      <button class="del" onclick="deleteFixed(${i})" aria-label="Arrêter"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>`).join('') : '<div class="help" style="margin:4px 0 0">Aucun. Ouvre un aliment et touche « Tous les jours » pour qu\'il s\'ajoute automatiquement chaque jour.</div>';
 }
-function deleteFixed(i) { const l = loadFixedMeals(); l.splice(i, 1); saveFixedMeals(l); renderFixedSavedList(); }
+async function deleteFixed(i) {
+  const l = loadFixedMeals(); const f = l[i];
+  const ok = await ask('Arrêter cet aliment quotidien ?', `${clean(f.name)} ne sera plus ajouté automatiquement. Ce qui est déjà dans ton journal reste.`, 'Arrêter');
+  if (!ok) return;
+  l.splice(i, 1); saveFixedMeals(l); renderFixedSavedList(); openSheet('settingsSheet');
+}
 function openAddFixedModal() {
   closeSheet('settingsSheet');
   switchPage('Add');
-  toast('Choisis un aliment, puis « Repas fixe »');
+  toast('Choisis un aliment, puis « Tous les jours »');
 }
 
 // ─── PARAMÈTRES ──────────────────────────────────────────────────────────
+function calFromMacros() {
+  const v = k => Math.max(0, +$('s_' + k).value || 0);
+  return Math.round(v('prot') * 4 + v('gluc') * 4 + v('lip') * 9);
+}
+['prot', 'gluc', 'lip'].forEach(k => $('s_' + k).addEventListener('input', () => { $('s_cal').value = calFromMacros(); }));
 function openSettings() {
-  ['cal', 'prot', 'gluc', 'lip', 'sucres'].forEach(k => $('s_' + k).value = targets[k]);
+  ['prot', 'gluc', 'lip', 'sucres'].forEach(k => $('s_' + k).value = targets[k]);
+  $('s_cal').value = calFromMacros();
   renderFixedSavedList();
   renderBackupInfo();
   openSheet('settingsSheet');
 }
 function saveSettings() {
   const t = readJSON('targets', {});
-  ['cal', 'prot', 'gluc', 'lip', 'sucres'].forEach(k => { const v = +$('s_' + k).value; if (v > 0) t[k] = v; });
+  ['prot', 'gluc', 'lip', 'sucres'].forEach(k => { const v = +$('s_' + k).value; if (v > 0) t[k] = v; });
+  const cal = calFromMacros(); if (cal > 0) t.cal = cal;
   localStorage.setItem('targets', JSON.stringify(t));
   targets = loadTargets();
   closeSheet('settingsSheet');
@@ -952,15 +966,15 @@ function render() {
 // Expose handlers used by inline onclick
 Object.assign(window, { changeDay, openSettings, saveSettings, switchPage, openScanner, closeScanner, openManualEntry, selectManualMeal,
   confirmManual, openAddForMeal, removeEntry, openFavDynamic, selectProduct, closeModal, selectMeal, adjustQty, setQty, confirmAdd,
-  togglePinCurrent, addCurrentAsFixed, applyFixedMeals, skipFixedMeals, deleteFixed, openAddFixedModal, backupData, setStat,
+  togglePinCurrent, addCurrentAsFixed, deleteFixed, openAddFixedModal, backupData, setStat,
   exportCSV, closeSheet });
 
 // ─── INIT ────────────────────────────────────────────────────────────────
 targets = loadTargets();
 renderFavs();
 render();
-checkAndShowFixedMeals();
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { render(); checkAndShowFixedMeals(); } });
+applyDailyFixed();
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { render(); applyDailyFixed(); } });
 }
 </script>
 </body>
